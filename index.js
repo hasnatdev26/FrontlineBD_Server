@@ -1,4 +1,4 @@
-require("dotenv").config();
+require("dotenv").config({ path: `${__dirname}/.env` });
 require("dotenv").config({ path: `${__dirname}/.env.local`, override: true });
 require("dotenv").config({ path: `${__dirname}/.mail.local`, override: true });
 
@@ -193,6 +193,39 @@ const sendEmail = async ({ to, subject, text, html }) => {
   }
 };
 
+const sendTelegramNotification = async (message) => {
+  const botToken = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
+  const chatId = (process.env.TELEGRAM_CHAT_ID || "").trim();
+
+  if (!botToken || !chatId) {
+    console.warn(
+      "Telegram notification skipped: TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are required."
+    );
+    return;
+  }
+
+  try {
+    const response = await fetch(
+      `https://api.telegram.org/bot${botToken}/sendMessage`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chat_id: chatId, text: message }),
+      }
+    );
+
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      console.error(
+        "Telegram notification failed:",
+        result.description || `HTTP ${response.status}`
+      );
+    }
+  } catch (error) {
+    console.error("Telegram notification error:", error.message);
+  }
+};
+
 // Assigned after the database connection is established. Keeping this available
 // to the auth middleware lets a newly blocked user lose access immediately,
 // including from an already-issued cookie.
@@ -208,8 +241,8 @@ const allowedOrigins = [
   "http://localhost:3000",
   "https://rtsbd.com",
   "https://www.rtsbd.com",
-  "https://koly-server.vercel.app",
-  "https://koly-server.vercel.app",
+  "http://localhost:5000",
+  "http://localhost:5000",
 ];
 
 if (process.env.CLIENT_URL) allowedOrigins.push(process.env.CLIENT_URL);
@@ -502,7 +535,7 @@ const verifyAdmin = async (req, res, next) => {
 
 const uri =
   process.env.MONGODB_URI ||
-  `mongodb://${process.env.DB_USER}:${process.env.DB_PASS}@ac-c8m2sft-shard-00-00.jutwgbv.mongodb.net:27017,ac-c8m2sft-shard-00-01.jutwgbv.mongodb.net:27017,ac-c8m2sft-shard-00-02.jutwgbv.mongodb.net:27017/?ssl=true&replicaSet=atlas-262d59-shard-0&authSource=admin`;
+  `mongodb://${encodeURIComponent(process.env.DB_USER || "")}:${encodeURIComponent(process.env.DB_PASS || "")}@cluster0-shard-00-00.nnldx.mongodb.net:27017,cluster0-shard-00-01.nnldx.mongodb.net:27017,cluster0-shard-00-02.nnldx.mongodb.net:27017/?ssl=true&replicaSet=atlas-6day14-shard-0&authSource=admin`;
 
 const client = new MongoClient(uri, {
   serverApi: {
@@ -3294,17 +3327,10 @@ app.post(
       const cleanCategory = category.trim();
 
       const allowedCategories = [
-        "Laptop",
-        "Desktop",
-        "Printer",
-        "CCTV",
-        "Router",
-        "Monitor",
-        "Accessories",
-        "Gaming",
-        "Display",
-        "Office Equipment",
-        "Gadgets",
+        "PU Leather (TPU)", "Non Woven Interlining", "Metal Item", "Plastic Item",
+        "Printed Poly", "Jacquard Elastic", "Button", "Elastic", "Hang Tag",
+        "Heat Transfer", "Label", "Mobilon Tape", "Plastic Clip", "Pom Pom",
+        "Ring Slider", "Satin Tape", "Silica Gel", "Sticker", "Tissue Paper", "Twill Tape",
       ];
 
       if (!allowedCategories.includes(cleanCategory)) {
@@ -3641,17 +3667,10 @@ app.get("/categories", async (req, res) => {
     try {
         res.set("Cache-Control", "public, max-age=300, stale-while-revalidate=600");
         const categories = [
-            "Laptop",
-            "Desktop",
-            "Printer",
-            "CCTV",
-            "Router",
-            "Monitor",
-            "Accessories",
-            "Gaming",
-            "Display",
-            "Office Equipment",
-            "Gadgets",
+            "PU Leather (TPU)", "Non Woven Interlining", "Metal Item", "Plastic Item",
+            "Printed Poly", "Jacquard Elastic", "Button", "Elastic", "Hang Tag",
+            "Heat Transfer", "Label", "Mobilon Tape", "Plastic Clip", "Pom Pom",
+            "Ring Slider", "Satin Tape", "Silica Gel", "Sticker", "Tissue Paper", "Twill Tape",
         ];
 
         return res.status(200).send({
@@ -4258,17 +4277,10 @@ app.patch(
       // =====================================================
 
       const allowedCategories = [
-        "Laptop",
-        "Desktop",
-        "Printer",
-        "CCTV",
-        "Router",
-        "Monitor",
-        "Accessories",
-        "Gaming",
-        "Display",
-        "Office Equipment",
-        "Gadgets",
+        "PU Leather (TPU)", "Non Woven Interlining", "Metal Item", "Plastic Item",
+        "Printed Poly", "Jacquard Elastic", "Button", "Elastic", "Hang Tag",
+        "Heat Transfer", "Label", "Mobilon Tape", "Plastic Clip", "Pom Pom",
+        "Ring Slider", "Satin Tape", "Silica Gel", "Sticker", "Tissue Paper", "Twill Tape",
       ];
 
       // =====================================================
@@ -6545,644 +6557,20 @@ app.post("/orders", verifyToken, upload.single("paymentProof"), async (req, res)
   });
 }
 
-    const adminEmail = await resolveAdminEmail();
+await sendTelegramNotification(
+  "New order received - Real Tech Solutions\n\n" +
+    `Order ID: ${orderId}\n` +
+    `Customer: ${user.name || "N/A"}\n` +
+    `Email: ${user.email || "N/A"}\n` +
+    `Phone: ${user.phone || "N/A"}\n` +
+    `Address: ${finalAddress || "N/A"}\n` +
+    `Payment: ${paymentMethod || "N/A"}\n` +
+    `Transaction ID: ${payment.transactionId?.trim() || "N/A"}\n` +
+    `Total: ${total}\n\n` +
+    `Items:\n${itemsSummary}`
+);
 
-if (adminEmail) {
-  void sendEmail({
-    to: adminEmail,
-    subject: `New order ${orderId} – Real Tech Solutions`,
 
-    text:
-      "A new order has been placed on Real Tech Solutions.\n\n" +
-      `Order ID: ${orderId}\n` +
-      `Customer: ${user.name || "N/A"}\n` +
-      `Email: ${user.email || "N/A"}\n` +
-      `Phone: ${user.phone || "N/A"}\n` +
-      `Address: ${finalAddress || "N/A"}\n` +
-      `Payment: ${paymentMethod || "N/A"}\n` +
-      `Transaction ID: ${payment.transactionId?.trim() || "N/A"}\n` +
-      `Total: ${total}\n\n` +
-      `Items:\n${itemsSummary}`,
-
-    html: `
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta
-    name="viewport"
-    content="width=device-width, initial-scale=1.0"
-  />
-  <title>New Order - Real Tech Solutions</title>
-
-  <style>
-    @media only screen and (min-width: 481px) and (max-width: 768px) {
-      .email-logo {
-        display: none !important;
-      }
-    }
-  </style>
-</head>
-
-<body
-  style="
-    margin:0;
-    padding:0;
-    background:#F5F7FA;
-    font-family:Arial,Helvetica,sans-serif;
-    color:#1f2937;
-  "
->
-
-<table
-  width="100%"
-  cellpadding="0"
-  cellspacing="0"
-  border="0"
-  style="
-    width:100%;
-    background:#F5F7FA;
-    padding:12px 8px;
-  "
->
-  <tr>
-    <td align="center">
-
-      <!-- MAIN CARD -->
-      <table
-        width="100%"
-        cellpadding="0"
-        cellspacing="0"
-        border="0"
-        style="
-          width:100%;
-          max-width:560px;
-          background:#ffffff;
-          border-radius:10px;
-          overflow:hidden;
-          border:1px solid #e5e7eb;
-        "
-      >
-
-        <!-- HEADER -->
-        <tr>
-          <td
-            style="
-              background:#ffffff;
-              padding:20px 15px;
-              text-align:center;
-              border-bottom:4px solid #2563EB;
-            "
-          >
-
-            <img
-              class="email-logo"
-              src="${EMAIL_LOGO_URL}"
-              alt="Real Tech Solutions"
-              width="170"
-              style="
-                display:block;
-                margin:0 auto;
-                width:170px;
-                max-width:70%;
-                height:auto;
-              "
-            />
-
-            <div
-              style="
-                margin-top:6px;
-                font-size:11px;
-                line-height:1.4;
-                color:#64748B;
-              "
-            >
-              Order Management System
-            </div>
-
-          </td>
-        </tr>
-
-
-        <!-- CONTENT -->
-        <tr>
-          <td
-            style="
-              padding:20px 15px;
-            "
-          >
-
-            <!-- TITLE -->
-            <h1
-              style="
-                margin:0;
-                padding:0;
-                font-size:20px;
-                line-height:1.3;
-                font-weight:700;
-                color:#111827;
-              "
-            >
-              New Order Received
-            </h1>
-
-            <p
-              style="
-                margin:6px 0 16px;
-                padding:0;
-                font-size:12px;
-                line-height:1.5;
-                color:#6b7280;
-              "
-            >
-              A new order has been successfully placed on Real Tech Solutions.
-            </p>
-
-
-            <!-- ORDER ID -->
-            <table
-              width="100%"
-              cellpadding="0"
-              cellspacing="0"
-              border="0"
-              style="
-                width:100%;
-                background:#F8FAFC;
-                border:1px solid #DBEAFE;
-                border-radius:8px;
-              "
-            >
-              <tr>
-                <td
-                  style="
-                    padding:10px 12px;
-                    font-size:10px;
-                    font-weight:700;
-                    color:#6b7280;
-                    text-transform:uppercase;
-                    letter-spacing:.6px;
-                    white-space:nowrap;
-                    width:25%;
-                  "
-                >
-                  Order ID
-                </td>
-
-                <td
-                  style="
-                    padding:10px 12px;
-                    font-size:12px;
-                    font-weight:700;
-                    color:#2563EB;
-                    white-space:nowrap;
-                    overflow:hidden;
-                    text-overflow:ellipsis;
-                  "
-                >
-                  ${orderId || "N/A"}
-                </td>
-              </tr>
-            </table>
-
-
-            <!-- CUSTOMER INFORMATION -->
-            <table
-              width="100%"
-              cellpadding="0"
-              cellspacing="0"
-              border="0"
-              style="
-                width:100%;
-                margin-top:12px;
-                table-layout:fixed;
-                border:1px solid #e5e7eb;
-                border-radius:8px;
-                overflow:hidden;
-              "
-            >
-
-              <!-- HEADER -->
-              <tr>
-                <td
-                  colspan="2"
-                  style="
-                    padding:10px 12px;
-                    background:#F8FAFC;
-                    border-bottom:1px solid #e5e7eb;
-                    font-size:12px;
-                    font-weight:700;
-                    color:#374151;
-                  "
-                >
-                  Customer Information
-                </td>
-              </tr>
-
-
-              <!-- CUSTOMER -->
-              <tr>
-
-                <td
-                  width="27%"
-                  style="
-                    width:27%;
-                    padding:8px 10px;
-                    font-size:11px;
-                    line-height:1.3;
-                    color:#6b7280;
-                    border-bottom:1px solid #f0f0f0;
-                    white-space:nowrap;
-                    vertical-align:middle;
-                  "
-                >
-                  Customer
-                </td>
-
-                <td
-                  width="73%"
-                  style="
-                    width:73%;
-                    max-width:0;
-                    padding:8px 10px;
-                    font-size:11px;
-                    line-height:1.3;
-                    font-weight:600;
-                    color:#111827;
-                    border-bottom:1px solid #f0f0f0;
-                    white-space:nowrap;
-                    overflow:hidden;
-                    text-overflow:ellipsis;
-                    vertical-align:middle;
-                  "
-                >
-                  ${user.name || "N/A"}
-                </td>
-
-              </tr>
-
-
-              <!-- EMAIL -->
-              <tr>
-
-                <td
-                  style="
-                    padding:8px 10px;
-                    font-size:11px;
-                    line-height:1.3;
-                    color:#6b7280;
-                    border-bottom:1px solid #f0f0f0;
-                    white-space:nowrap;
-                    vertical-align:middle;
-                  "
-                >
-                  Email
-                </td>
-
-                <td
-                  style="
-                    max-width:0;
-                    padding:8px 10px;
-                    font-size:11px;
-                    line-height:1.3;
-                    font-weight:600;
-                    color:#111827;
-                    border-bottom:1px solid #f0f0f0;
-                    white-space:nowrap;
-                    overflow:hidden;
-                    text-overflow:ellipsis;
-                    vertical-align:middle;
-                  "
-                >
-                  ${user.email || "N/A"}
-                </td>
-
-              </tr>
-
-
-              <!-- PHONE -->
-              <tr>
-
-                <td
-                  style="
-                    padding:8px 10px;
-                    font-size:11px;
-                    line-height:1.3;
-                    color:#6b7280;
-                    border-bottom:1px solid #f0f0f0;
-                    white-space:nowrap;
-                    vertical-align:middle;
-                  "
-                >
-                  Phone
-                </td>
-
-                <td
-                  style="
-                    max-width:0;
-                    padding:8px 10px;
-                    font-size:11px;
-                    line-height:1.3;
-                    font-weight:600;
-                    color:#111827;
-                    border-bottom:1px solid #f0f0f0;
-                    white-space:nowrap;
-                    overflow:hidden;
-                    text-overflow:ellipsis;
-                    vertical-align:middle;
-                  "
-                >
-                  ${user.phone || "N/A"}
-                </td>
-
-              </tr>
-
-
-              <!-- ADDRESS -->
-              <tr>
-
-                <td
-                  style="
-                    padding:8px 10px;
-                    font-size:11px;
-                    line-height:1.3;
-                    color:#6b7280;
-                    border-bottom:1px solid #f0f0f0;
-                    white-space:nowrap;
-                    vertical-align:middle;
-                  "
-                >
-                  Address
-                </td>
-
-                <td
-                  style="
-                    max-width:0;
-                    padding:8px 10px;
-                    font-size:11px;
-                    line-height:1.3;
-                    font-weight:600;
-                    color:#111827;
-                    border-bottom:1px solid #f0f0f0;
-                    white-space:nowrap;
-                    overflow:hidden;
-                    text-overflow:ellipsis;
-                    vertical-align:middle;
-                  "
-                >
-                  ${finalAddress || "N/A"}
-                </td>
-
-              </tr>
-
-
-              <!-- PAYMENT -->
-              <tr>
-
-                <td
-                  style="
-                    padding:8px 10px;
-                    font-size:11px;
-                    line-height:1.3;
-                    color:#6b7280;
-                    border-bottom:1px solid #f0f0f0;
-                    white-space:nowrap;
-                    vertical-align:middle;
-                  "
-                >
-                  Payment
-                </td>
-
-                <td
-                  style="
-                    max-width:0;
-                    padding:8px 10px;
-                    font-size:11px;
-                    line-height:1.3;
-                    font-weight:600;
-                    color:#111827;
-                    border-bottom:1px solid #f0f0f0;
-                    white-space:nowrap;
-                    overflow:hidden;
-                    text-overflow:ellipsis;
-                    vertical-align:middle;
-                  "
-                >
-                  ${paymentMethod || "N/A"}
-                </td>
-
-              </tr>
-
-
-              <!-- TRANSACTION -->
-              <tr>
-
-                <td
-                  style="
-                    padding:8px 10px;
-                    font-size:11px;
-                    line-height:1.3;
-                    color:#6b7280;
-                    border-bottom:1px solid #f0f0f0;
-                    white-space:nowrap;
-                    vertical-align:middle;
-                  "
-                >
-                  Transaction ID
-                </td>
-
-                <td
-                  style="
-                    max-width:0;
-                    padding:8px 10px;
-                    font-size:11px;
-                    line-height:1.3;
-                    font-weight:600;
-                    color:#111827;
-                    border-bottom:1px solid #f0f0f0;
-                    white-space:nowrap;
-                    overflow:hidden;
-                    text-overflow:ellipsis;
-                    vertical-align:middle;
-                  "
-                >
-                  ${payment.transactionId?.trim() || "N/A"}
-                </td>
-
-              </tr>
-
-
-              <!-- TOTAL -->
-              <tr>
-
-                <td
-                  style="
-                    padding:9px 10px;
-                    font-size:11px;
-                    line-height:1.3;
-                    color:#6b7280;
-                    white-space:nowrap;
-                    vertical-align:middle;
-                  "
-                >
-                  Total
-                </td>
-
-                <td
-                  style="
-                    max-width:0;
-                    padding:9px 10px;
-                    font-size:13px;
-                    line-height:1.3;
-                    font-weight:700;
-                    color:#2563EB;
-                    white-space:nowrap;
-                    overflow:hidden;
-                    text-overflow:ellipsis;
-                    vertical-align:middle;
-                  "
-                >
-                  ${total}
-                </td>
-
-              </tr>
-
-            </table>
-
-
-            <!-- ORDER ITEMS -->
-            <table
-              width="100%"
-              cellpadding="0"
-              cellspacing="0"
-              border="0"
-              style="
-                width:100%;
-                margin-top:12px;
-                border:1px solid #e5e7eb;
-                border-radius:8px;
-                overflow:hidden;
-              "
-            >
-
-              <tr>
-                <td
-                  style="
-                    padding:10px 12px;
-                    background:#F8FAFC;
-                    border-bottom:1px solid #e5e7eb;
-                    font-size:12px;
-                    font-weight:700;
-                    color:#374151;
-                  "
-                >
-                  Order Items
-                </td>
-              </tr>
-
-              <tr>
-                <td
-                  style="
-                    padding:10px 12px;
-                    font-size:11px;
-                    line-height:1.5;
-                    color:#4b5563;
-                    white-space:pre-line;
-                    overflow-wrap:anywhere;
-                  "
-                >
-                  ${itemsSummary}
-                </td>
-              </tr>
-
-            </table>
-
-
-            <!-- NOTICE -->
-            <table
-              width="100%"
-              cellpadding="0"
-              cellspacing="0"
-              border="0"
-              style="
-                width:100%;
-                margin-top:12px;
-                background:#F8FAFC;
-                border-left:3px solid #2563EB;
-                border-radius:5px;
-              "
-            >
-              <tr>
-                <td
-                  style="
-                    padding:10px 12px;
-                    font-size:10px;
-                    line-height:1.5;
-                    color:#6b7280;
-                  "
-                >
-                  This is an automated order notification from
-                  Real Tech Solutions. Please review the order details and
-                  process the order accordingly.
-                </td>
-              </tr>
-            </table>
-
-          </td>
-        </tr>
-
-
-        <!-- FOOTER -->
-        <tr>
-          <td
-            style="
-              padding:13px 12px;
-              background:#F8FAFC;
-              text-align:center;
-              border-top:1px solid #E2E8F0;
-            "
-          >
-
-            <p
-              style="
-                margin:0;
-                font-size:10px;
-                line-height:1.5;
-                color:#6b7280;
-              "
-            >
-              © ${new Date().getFullYear()} Real Tech Solutions.
-              All rights reserved.
-            </p>
-
-            <p
-              style="
-                margin:3px 0 0;
-                font-size:9px;
-                line-height:1.4;
-                color:#9ca3af;
-              "
-            >
-              Automated Order Notification
-            </p>
-
-          </td>
-        </tr>
-
-      </table>
-
-    </td>
-  </tr>
-</table>
-
-</body>
-</html>
-    `,
-  });
-} else {
-  console.warn(
-    "Admin order notification skipped: no admin email in users collection"
-  );
-}
     // =========================================================
     // RESPONSE
     // =========================================================

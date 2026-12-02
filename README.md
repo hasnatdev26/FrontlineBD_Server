@@ -44,6 +44,7 @@ listener when run directly (`npm start`), so local development is unchanged.
    | `CLOUDINARY_CLOUD_NAME` / `_API_KEY` / `_API_SECRET` | Yes | Uploads are not persisted on Vercel |
    | `NODEMAILER_USER` / `NODEMAILER_PASS` | Optional | Email is skipped if unset |
    | `MAIL_FROM`, `ADMIN_EMAIL`, `SMTP_*`, `DEEPL_API_KEY` | Optional | Same meaning as `.env.example` |
+   | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | Optional | Sends new-order alerts to a Telegram chat. Start the bot first, then provide the chat ID. |
 
 3. In MongoDB Atlas, allow Vercel's dynamic IPs (`0.0.0.0/0`, or an Atlas
    private endpoint). Serverless functions do not have fixed egress IPs.

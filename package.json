@@ -24,6 +24,7 @@
     "mongodb": "^7.6.0",
     "multer": "^2.3.0",
     "nodemailer": "^10.0.10",
-    "sharp": "^0.35.5"
+    "sharp": "^0.35.5",
+    "telegraf": "^4.16.3"
   }
 }
