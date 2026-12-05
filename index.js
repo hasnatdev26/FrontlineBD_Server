@@ -21,11 +21,17 @@ cloudinary.config({
 });
 
 const uploadToCloudinary = async (filePath, folder = "kolystore") => {
-  if (
-    !process.env.CLOUDINARY_CLOUD_NAME ||
-    !process.env.CLOUDINARY_API_KEY ||
-    !process.env.CLOUDINARY_API_SECRET
-  ) {
+  const cloudinaryConfigured =
+    process.env.CLOUDINARY_CLOUD_NAME &&
+    process.env.CLOUDINARY_API_KEY &&
+    process.env.CLOUDINARY_API_SECRET;
+
+  if (!cloudinaryConfigured) {
+    if (process.env.VERCEL) {
+      await fs.promises.unlink(filePath).catch(() => {});
+      throw new Error("Cloudinary credentials are required for uploads on Vercel.");
+    }
+
     const fileName = path.basename(filePath);
     return `/uploads/${fileName}`;
   }
@@ -42,6 +48,10 @@ const uploadToCloudinary = async (filePath, folder = "kolystore") => {
     return result.secure_url;
   } catch (error) {
     console.error("Cloudinary Upload Error:", error);
+    if (process.env.VERCEL) {
+      await fs.promises.unlink(filePath).catch(() => {});
+      throw error;
+    }
     const fileName = path.basename(filePath);
     return `/uploads/${fileName}`;
   }
@@ -164,8 +174,12 @@ const resolveAdminEmail = async () => {
 
 // Public URL of the storefront logo; emails cannot reference bundled assets.
 const EMAIL_LOGO_URL = (
-  process.env.EMAIL_LOGO_URL || "https://www.rtsbd.com/logo.png"
+  process.env.EMAIL_LOGO_URL || "https://frontlinebd.net/logo.png"
 ).trim();
+const configuredMailFrom = (process.env.MAIL_FROM || "").trim();
+const configuredMailFromAddress =
+  configuredMailFrom.match(/<([^>]+)>/)?.[1] || configuredMailFrom || mailUser;
+const mailFrom = `Front Line BD <${configuredMailFromAddress}>`;
 
 const sendEmail = async ({ to, subject, text, html }) => {
   const recipient = typeof to === "string" ? to.trim() : "";
@@ -181,7 +195,7 @@ const sendEmail = async ({ to, subject, text, html }) => {
 
   try {
     await mailTransporter.sendMail({
-      from: process.env.MAIL_FROM || `Real Tech Solutions <${mailUser}>`,
+      from: mailFrom,
       to: recipient,
       subject,
       text,
@@ -235,30 +249,27 @@ let usersCollection;
 // MIDDLEWARE
 // =====================================================
 
-const allowedOrigins = [
+const allowedOrigins = new Set([
   "http://localhost:5173",
   "http://localhost:5174",
   "http://localhost:3000",
-  "https://rtsbd.com",
-  "https://www.rtsbd.com",
-  "http://localhost:5000",
-  "http://localhost:5000",
-];
-
-if (process.env.CLIENT_URL) allowedOrigins.push(process.env.CLIENT_URL);
-if (process.env.FRONTEND_URL) allowedOrigins.push(process.env.FRONTEND_URL);
+  "https://frontlinebd.net",
+  "https://www.frontlinebd.net",
+  "https://koly-server-umber.vercel.app",
+  ...[
+    process.env.CLIENT_URL,
+    process.env.FRONTEND_URL,
+    ...(process.env.CORS_ORIGINS || "").split(","),
+  ]
+    .filter((origin) => typeof origin === "string")
+    .map((origin) => origin.trim().replace(/\/$/, ""))
+    .filter(Boolean),
+]);
 
 const corsOptions = {
   origin: function (origin, callback) {
     if (!origin) return callback(null, true);
-    if (
-      allowedOrigins.includes(origin) ||
-      origin.includes("rtsbd.com") ||
-      origin.includes("localhost")
-    ) {
-      return callback(null, origin);
-    }
-    return callback(null, origin);
+    return callback(null, allowedOrigins.has(origin));
   },
 
   credentials: true,
@@ -365,6 +376,14 @@ const storage = multer.diskStorage({
   },
 });
 
+const imageFileFilter = (req, file, cb) => {
+  if (file.mimetype.startsWith("image/")) {
+    cb(null, true);
+  } else {
+    cb(new Error("Only image files are allowed"));
+  }
+};
+
 const upload = multer({
   storage,
 
@@ -372,21 +391,25 @@ const upload = multer({
     files: 3,
     // Vercel rejects request bodies above 4.5 MB, so keep multipart uploads
     // comfortably below that limit.
-    fileSize: 4 * 1024 * 1024,
+    fileSize: process.env.VERCEL ? 3500 * 1024 : 4 * 1024 * 1024,
   },
 
-  fileFilter: function (req, file, cb) {
-    if (file.mimetype.startsWith("image/")) {
-      cb(null, true);
-    } else {
-      cb(
-        new Error(
-          "Only image files are allowed"
-        )
-      );
-    }
-  },
+  fileFilter: imageFileFilter,
 });
+
+// Vercel rejects the full request body above 4.5 MB. Product forms can carry
+// three images at once, so keep each image small enough to leave room for form
+// fields and multipart overhead. Local development keeps the regular limit.
+const productUpload = process.env.VERCEL
+  ? multer({
+      storage,
+      limits: {
+        files: 3,
+        fileSize: 1200 * 1024,
+      },
+      fileFilter: imageFileFilter,
+    })
+  : upload;
 
 // =====================================================
 // JWT VERIFY
@@ -440,6 +463,19 @@ const verifyToken = (req, res, next) => {
           return res.status(403).send({
             success: false,
             message: "Your account has been blocked. Please contact support.",
+          });
+        }
+
+        if (String(user.role || "").toLowerCase() !== "admin") {
+          res.clearCookie("token", {
+            httpOnly: true,
+            secure: process.env.NODE_ENV === "production",
+            sameSite:
+              process.env.NODE_ENV === "production" ? "none" : "strict",
+          });
+          return res.status(403).send({
+            success: false,
+            message: "Customer accounts are not available.",
           });
         }
 
@@ -613,6 +649,27 @@ const verifyPassword = (
 async function run() {
   try {
 
+    if (process.env.VERCEL) {
+      const missing = [];
+      if (!process.env.MONGODB_URI && !(process.env.DB_USER && process.env.DB_PASS)) {
+        missing.push("MONGODB_URI (or DB_USER and DB_PASS)");
+      }
+      if (!process.env.ACCESS_TOKEN_SECRET) missing.push("ACCESS_TOKEN_SECRET");
+      if (
+        !process.env.CLOUDINARY_CLOUD_NAME ||
+        !process.env.CLOUDINARY_API_KEY ||
+        !process.env.CLOUDINARY_API_SECRET
+      ) {
+        missing.push(
+          "CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET"
+        );
+      }
+
+      if (missing.length) {
+        throw new Error(`Missing Vercel environment variables: ${missing.join("; ")}`);
+      }
+    }
+
     // =================================================
     // CONNECT MONGODB
     // =================================================
@@ -664,6 +721,9 @@ async function run() {
     const bannersCollection =
       db.collection("banners");
 
+    const galleryCollection =
+      db.collection("gallery");
+
     const storeSettingsCollection =
       db.collection("storeSettings");
 
@@ -673,29 +733,36 @@ async function run() {
 
     app.get("/sitemap.xml", async (req, res) => {
       try {
-        const baseUrl = "https://www.rtsbd.com";
+        const baseUrl = "https://frontlinebd.net";
         const staticPages = [
           { url: "/", priority: "1.0", changefreq: "daily" },
           { url: "/all-products", priority: "0.9", changefreq: "daily" },
           { url: "/about", priority: "0.7", changefreq: "monthly" },
+          { url: "/gallery", priority: "0.6", changefreq: "monthly" },
           { url: "/contact-us", priority: "0.7", changefreq: "monthly" },
-          { url: "/services/laptop-sales", priority: "0.7", changefreq: "monthly" },
-          { url: "/services/desktop-solutions", priority: "0.7", changefreq: "monthly" },
-          { url: "/services/cctv-solutions", priority: "0.7", changefreq: "monthly" },
-          { url: "/services/networking-solutions", priority: "0.7", changefreq: "monthly" },
-          { url: "/services/it-support-service", priority: "0.7", changefreq: "monthly" },
-          { url: "/services/corporate-service", priority: "0.7", changefreq: "monthly" },
         ];
 
         let categories = [
-          "laptop",
-          "desktop",
-          "printer",
-          "cctv",
-          "router",
-          "monitor",
-          "accessories",
-          "gaming",
+          "pu-leather-tpu",
+          "non-woven-interlining",
+          "metal-item",
+          "plastic-item",
+          "printed-poly",
+          "jacquard-elastic",
+          "button",
+          "elastic",
+          "hang-tag",
+          "heat-transfer",
+          "label",
+          "mobilon-tape",
+          "plastic-clip",
+          "pom-pom",
+          "ring-slider",
+          "satin-tape",
+          "silica-gel",
+          "sticker",
+          "tissue-paper",
+          "twill-tape",
         ];
         try {
           const fetchedCategories = await productsCollection.distinct("category");
@@ -788,7 +855,7 @@ async function run() {
         }
 
         const adminEmail = await resolveAdminEmail();
-        const targetEmail = adminEmail || "info@rtsbd.com";
+        const targetEmail = adminEmail || "info@frontlinebd.net";
 
         const newMessage = {
           name: String(name).trim(),
@@ -803,7 +870,7 @@ async function run() {
         await contactMessagesCollection.insertOne(newMessage);
 
         const emailText = `
-You have received a new contact message on Real Tech Solutions:
+You have received a new contact message for Front Line BD:
 
 Name: ${newMessage.name}
 Email: ${newMessage.email}
@@ -818,7 +885,7 @@ Received at: ${new Date().toLocaleString("en-US", { timeZone: "Asia/Dhaka", hour
 
         await sendEmail({
           to: targetEmail,
-          subject: `[Real Tech Solutions Contact] ${newMessage.subject || "New Message from " + newMessage.name}`,
+          subject: `[Front Line BD Contact] ${newMessage.subject || "New Message from " + newMessage.name}`,
           text: emailText,
         });
 
@@ -843,23 +910,36 @@ Received at: ${new Date().toLocaleString("en-US", { timeZone: "Asia/Dhaka", hour
       try {
         const { name, email, phone, productName, productId, question } = req.body || {};
 
-        if (!question || !productName) {
+        const cleanName = String(name || "").trim();
+        const cleanEmail = String(email || "").trim();
+        const cleanPhone = String(phone || "").trim();
+        const cleanProductName = String(productName || "").trim();
+        const cleanQuestion = String(question || "").trim();
+
+        if (!cleanName || !cleanQuestion || !cleanProductName) {
           return res.status(400).send({
             success: false,
-            message: "Question and product name are required.",
+            message: "Name, question, and product name are required.",
+          });
+        }
+
+        if (cleanName.length > 80 || cleanEmail.length > 120 || cleanPhone.length > 30 || cleanQuestion.length > 1000) {
+          return res.status(400).send({
+            success: false,
+            message: "Please shorten the submitted information and try again.",
           });
         }
 
         const adminEmail = await resolveAdminEmail();
-        const targetEmail = adminEmail || "info@rtsbd.com";
+        const targetEmail = adminEmail || "info@frontlinebd.net";
 
         const newQuestion = {
-          name: String(name || "Anonymous").trim(),
-          email: String(email || "").trim(),
-          phone: String(phone || "").trim(),
-          productName: String(productName).trim(),
+          name: cleanName,
+          email: cleanEmail,
+          phone: cleanPhone,
+          productName: cleanProductName,
           productId: String(productId || "").trim(),
-          question: String(question).trim(),
+          question: cleanQuestion,
           createdAt: new Date(),
           status: "pending",
         };
@@ -867,7 +947,7 @@ Received at: ${new Date().toLocaleString("en-US", { timeZone: "Asia/Dhaka", hour
         await productQuestionsCollection.insertOne(newQuestion);
 
         const emailText = `
-You have received a new product question on Real Tech Solutions:
+You have received a new product question for Front Line BD:
 
 Product Name: ${newQuestion.productName}
 Product ID: ${newQuestion.productId || "N/A"}
@@ -884,7 +964,7 @@ Received at: ${new Date().toLocaleString("en-US", { timeZone: "Asia/Dhaka", hour
 
         await sendEmail({
           to: targetEmail,
-          subject: `[Real Tech Solutions Question] Product Question: ${newQuestion.productName}`,
+          subject: `[Front Line BD Question] Product Question: ${newQuestion.productName}`,
           text: emailText,
         });
 
@@ -955,1063 +1035,33 @@ Received at: ${new Date().toLocaleString("en-US", { timeZone: "Asia/Dhaka", hour
 
     await bannersCollection.createIndex({ type: 1, order: 1 });
     await bannersCollection.createIndex({ type: 1, categoryKey: 1 });
-
-    // =====================================================
-    // SIGNUP API
-    // =====================================================
-
-    app.post(
-      "/signup",
-      async (req, res) => {
-        try {
-
-          const {
-            name,
-            email,
-            phone,
-            password,
-            confirmPassword,
-          } = req.body;
-
-          // ---------------------------------------------
-          // NAME
-          // ---------------------------------------------
-
-          if (
-            !name ||
-            !name.trim()
-          ) {
-            return res.status(400).send({
-              success: false,
-              message:
-                "Name is required",
-            });
-          }
-
-          // ---------------------------------------------
-          // EMAIL
-          // ---------------------------------------------
-
-          if (
-            !email ||
-            !email.trim()
-          ) {
-            return res.status(400).send({
-              success: false,
-              message:
-                "Email is required",
-            });
-          }
-
-          // ---------------------------------------------
-          // PHONE
-          // ---------------------------------------------
-
-          if (
-            !phone ||
-            !phone.trim()
-          ) {
-            return res.status(400).send({
-              success: false,
-              message:
-                "Phone number is required",
-            });
-          }
-
-          const cleanPhone =
-            phone.trim();
-
-          if (
-            !/^[0-9+\-\s()]{7,20}$/.test(
-              cleanPhone
-            )
-          ) {
-            return res.status(400).send({
-              success: false,
-              message:
-                "Invalid phone number",
-            });
-          }
-
-          // ---------------------------------------------
-          // PASSWORD
-          // ---------------------------------------------
-
-          if (!password) {
-            return res.status(400).send({
-              success: false,
-              message:
-                "Password is required",
-            });
-          }
-
-          if (!confirmPassword) {
-            return res.status(400).send({
-              success: false,
-              message:
-                "Confirm password is required",
-            });
-          }
-
-          if (
-            password !==
-            confirmPassword
-          ) {
-            return res.status(400).send({
-              success: false,
-              message:
-                "Passwords do not match",
-            });
-          }
-
-          if (password.length < 6) {
-            return res.status(400).send({
-              success: false,
-              message:
-                "Password must be at least 6 characters",
-            });
-          }
-
-          // ---------------------------------------------
-          // CLEAN DATA
-          // ---------------------------------------------
-
-          const cleanName =
-            name.trim();
-
-          const cleanEmail =
-            email
-              .trim()
-              .toLowerCase();
-
-          // ---------------------------------------------
-          // CHECK EMAIL
-          // ---------------------------------------------
-
-          const existingUser =
-            await usersCollection.findOne({
-              email: cleanEmail,
-            });
-
-          if (existingUser) {
-            return res.status(409).send({
-              success: false,
-              message:
-                existingUser.status === "blocked"
-                  ? "This email belongs to a blocked account and cannot be used to sign up."
-                  : "Email already exists",
-            });
-          }
-
-          // ---------------------------------------------
-          // CHECK PHONE
-          // ---------------------------------------------
-
-          const existingPhone =
-            await usersCollection.findOne({
-              phone: cleanPhone,
-            });
-
-          if (existingPhone) {
-            return res.status(409).send({
-              success: false,
-              message:
-                "Phone number already exists",
-            });
-          }
-
-          // ---------------------------------------------
-          // HASH PASSWORD
-          // ---------------------------------------------
-
-          const hashedPassword =
-            hashPassword(password);
-
-          // ---------------------------------------------
-          // CUSTOMER ID
-          // ---------------------------------------------
-
-          const counter =
-            await countersCollection.findOneAndUpdate(
-              {
-                _id: "customerId",
-              },
-              {
-                $inc: {
-                  sequence: 1,
-                },
-              },
-              {
-                upsert: true,
-                returnDocument: "after",
-              }
-            );
-
-          if (
-            !counter ||
-            typeof counter.sequence !==
-              "number"
-          ) {
-            throw new Error(
-              "Customer ID counter could not be generated"
-            );
-          }
-
-          const customerNumber =
-            counter.sequence;
-
-          const customerId =
-            `CUS-${String(
-              customerNumber
-            ).padStart(6, "0")}`;
-
-          // ---------------------------------------------
-          // USER
-          // ---------------------------------------------
-
-          const user = {
-            customerId,
-            customerNumber,
-
-            name: cleanName,
-            email: cleanEmail,
-            phone: cleanPhone,
-
-            password: hashedPassword,
-
-            role: "customer",
-
-            createdAt: new Date(),
-            updatedAt: new Date(),
-          };
-
-          // ---------------------------------------------
-          // INSERT USER
-          // ---------------------------------------------
-
-          const result =
-            await usersCollection.insertOne(
-              user
-            );
-
-          // ---------------------------------------------
-          // TOKEN
-          // ---------------------------------------------
-
-          const tokenPayload = {
-            userId:
-              result.insertedId.toString(),
-
-            customerId:
-              user.customerId,
-
-            email:
-              user.email,
-
-            role:
-              user.role,
-          };
-
-          const token =
-            jwt.sign(
-              tokenPayload,
-              process.env
-                .ACCESS_TOKEN_SECRET,
-              {
-                expiresIn: "365d",
-              }
-            );
-
-          // ---------------------------------------------
-          // COOKIE
-          // ---------------------------------------------
-
-          res.cookie(
-            "token",
-            token,
-            {
-              httpOnly: true,
-
-              secure:
-                process.env.NODE_ENV ===
-                "production",
-
-              sameSite:
-                process.env.NODE_ENV ===
-                "production"
-                  ? "none"
-                  : "strict",
-
-              maxAge:
-                365 *
-                24 *
-                60 *
-                60 *
-                1000,
-            }
-          );
-
-          // ---------------------------------------------
-          // RESPONSE
-          // ---------------------------------------------
-
-    void sendEmail({
-  to: user.email,
-  subject: "Welcome to Real Tech Solutions 🎉",
-  html: `
-    <!DOCTYPE html>
-    <html>
-      <head>
-        <meta charset="UTF-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <style>
-          body {
-            margin: 0;
-            padding: 0;
-            background: #F5F7FA;
-            font-family: Arial, Helvetica, sans-serif;
-          }
-
-          .wrapper {
-            width: 100%;
-            padding: 30px 15px;
-            background: #F5F7FA;
-          }
-
-          .container {
-            width: 100%;
-            max-width: 600px;
-            margin: auto;
-            background: #ffffff;
-            border-radius: 16px;
-            overflow: hidden;
-          }
-
-          .header {
-            background: #ffffff;
-            padding: 24px 20px;
-            text-align: center;
-            border-bottom: 4px solid #2563EB;
-          }
-
-          .logo {
-            display: block;
-            margin: 0 auto;
-            width: 190px;
-            max-width: 70%;
-            height: auto;
-          }
-
-          .content {
-            padding: 35px 30px;
-          }
-
-          .title {
-            color: #222222;
-            font-size: 24px;
-            margin: 0 0 15px;
-          }
-
-          .text {
-            color: #555555;
-            font-size: 15px;
-            line-height: 1.7;
-          }
-
-          .card {
-            margin: 25px 0;
-            padding: 20px;
-            background: #EFF6FF;
-            border: 1px solid #BFDBFE;
-            border-radius: 12px;
-          }
-
-          .card-title {
-            margin: 0 0 15px;
-            color: #2563EB;
-            font-size: 17px;
-          }
-
-          .info {
-            margin: 10px 0;
-            color: #555555;
-            font-size: 14px;
-          }
-
-          .button-wrapper {
-            text-align: center;
-            margin: 30px 0;
-          }
-
-          .button {
-            display: inline-block;
-            padding: 14px 28px;
-            background: #2563EB;
-            color: #ffffff !important;
-            text-decoration: none;
-            border-radius: 8px;
-            font-size: 15px;
-            font-weight: 600;
-          }
-
-          .footer {
-            padding: 22px 20px;
-            text-align: center;
-            background: #F8FAFC;
-            border-top: 1px solid #E2E8F0;
-          }
-
-          .footer-logo {
-            color: #2563EB;
-            font-size: 17px;
-            font-weight: 700;
-            margin: 0 0 8px;
-          }
-
-          .footer-text {
-            color: #888888;
-            font-size: 12px;
-            margin: 0;
-          }
-
-          @media only screen and (min-width: 481px) and (max-width: 768px) {
-            .header {
-              display: none;
-            }
-          }
-
-          @media only screen and (max-width: 480px) {
-            .wrapper {
-              padding: 10px 5px;
-            }
-
-            .container {
-              border-radius: 10px;
-            }
-
-            .header {
-              padding: 20px 15px;
-            }
-
-            .logo {
-              width: 150px;
-            }
-
-            .content {
-              padding: 25px 18px;
-            }
-
-            .title {
-              font-size: 21px;
-            }
-
-            .text {
-              font-size: 14px;
-            }
-
-            .card {
-              padding: 17px 14px;
-            }
-
-            .button {
-              display: block;
-              width: 100%;
-              padding: 14px 0;
-            }
-          }
-        </style>
-      </head>
-
-      <body>
-        <div class="wrapper">
-          <div class="container">
-
-            <div class="header">
-              <img
-                class="logo"
-                src="${EMAIL_LOGO_URL}"
-                alt="Real Tech Solutions"
-                width="190"
-              />
-            </div>
-
-            <div class="content">
-
-              <h2 class="title">
-                Welcome, ${user.name}! 
-              </h2>
-
-              <p class="text">
-                Thank you for joining <strong>Real Tech Solutions</strong>.
-                Your account has been created successfully.
-              </p>
-
-              <div class="card">
-
-                <h3 class="card-title">
-                  Account Information
-                </h3>
-
-                <p class="info">
-                  <strong>Name:</strong> ${user.name}
-                </p>
-
-                <p class="info">
-                  <strong>Email:</strong> ${user.email}
-                </p>
-
-                <p class="info">
-                  <strong>Customer ID:</strong> ${user.customerId}
-                </p>
-
-              </div>
-
-              <p class="text">
-                You can now access your account and explore our products.
-                We hope you enjoy shopping with us!
-              </p>
-
-              <div class="button-wrapper">
-                <a
-                  href="https://www.rtsbd.com"
-                  class="button"
-                  target="_blank"
-                >
-                  Visit Real Tech Solutions
-                </a>
-              </div>
-
-              <p class="text">
-                If you have any questions or need assistance,
-                please feel free to contact our support team.
-              </p>
-
-            </div>
-
-            <div class="footer">
-              <p class="footer-logo">
-                Real Tech Solutions
-              </p>
-
-              <p class="footer-text">
-                Thank you for choosing Real Tech Solutions.
-              </p>
-
-              <p class="footer-text">
-                © ${new Date().getFullYear()} Real Tech Solutions.
-                All rights reserved.
-              </p>
-            </div>
-
-          </div>
-        </div>
-      </body>
-    </html>
-  `.trim(),
-});
-const adminEmail = await resolveAdminEmail();
-
-if (adminEmail) {
-  void sendEmail({
-    to: adminEmail,
-    subject: "New Real Tech Solutions Customer Signup",
-
-    text:
-      "A new customer has signed up on Real Tech Solutions.\n\n" +
-      `Name: ${user.name || "N/A"}\n` +
-      `Email: ${user.email || "N/A"}\n` +
-      `Phone: ${user.phone || "N/A"}\n` +
-      `Customer ID: ${user.customerId || "N/A"}`,
-
-    html: `
-<!DOCTYPE html>
-<html lang="en">
-
-<head>
-  <meta charset="UTF-8" />
-  <meta
-    name="viewport"
-    content="width=device-width, initial-scale=1.0"
-  />
-  <title>New Customer Signup</title>
-
-  <style>
-    @media only screen and (min-width: 481px) and (max-width: 768px) {
-      .email-logo {
-        display: none !important;
-      }
+    await galleryCollection.createIndex({ order: 1, createdAt: 1 });
+
+    const unorderedGalleryImages = await galleryCollection
+      .find({ order: { $exists: false } })
+      .sort({ createdAt: 1 })
+      .toArray();
+    if (unorderedGalleryImages.length) {
+      await galleryCollection.bulkWrite(
+        unorderedGalleryImages.map((image, order) => ({
+          updateOne: {
+            filter: { _id: image._id },
+            update: { $set: { order } },
+          },
+        }))
+      );
     }
-  </style>
-</head>
 
-<body
-  style="
-    margin:0;
-    padding:0;
-    background-color:#F5F7FA;
-    font-family:Arial, Helvetica, sans-serif;
-    color:#1f2937;
-  "
->
+    // =====================================================
+    // SIGNUP API — customer registration is disabled.
+    // =====================================================
 
-  <!-- Outer Wrapper -->
-  <table
-    width="100%"
-    cellpadding="0"
-    cellspacing="0"
-    border="0"
-    style="
-      width:100%;
-      background-color:#F5F7FA;
-      padding:30px 15px;
-    "
-  >
-    <tr>
-      <td align="center">
-
-        <!-- Main Card -->
-        <table
-          width="100%"
-          cellpadding="0"
-          cellspacing="0"
-          border="0"
-          style="
-            width:100%;
-            max-width:600px;
-            background-color:#ffffff;
-            border-radius:14px;
-            overflow:hidden;
-          "
-        >
-
-          <!-- ================= HEADER ================= -->
-          <tr>
-            <td
-              style="
-                background-color:#ffffff;
-                padding:24px 25px;
-                text-align:center;
-                border-bottom:4px solid #2563EB;
-              "
-            >
-
-              <img
-                class="email-logo"
-                src="${EMAIL_LOGO_URL}"
-                alt="Real Tech Solutions"
-                width="190"
-                style="
-                  display:block;
-                  margin:0 auto;
-                  width:190px;
-                  max-width:70%;
-                  height:auto;
-                "
-              />
-
-              <div
-                style="
-                  margin-top:8px;
-                  font-size:12px;
-                  line-height:1.5;
-                  color:#64748B;
-                "
-              >
-                Customer Management System
-              </div>
-
-            </td>
-          </tr>
-
-
-          <!-- ================= CONTENT ================= -->
-          <tr>
-            <td
-              style="
-                padding:32px 28px;
-              "
-            >
-
-              <!-- Heading -->
-              <h1
-                style="
-                  margin:0;
-                  padding:0;
-                  font-size:24px;
-                  line-height:1.3;
-                  font-weight:700;
-                  color:#111827;
-                "
-              >
-                New Customer Signup
-              </h1>
-
-
-              <!-- Description -->
-              <p
-                style="
-                  margin:12px 0 25px;
-                  padding:0;
-                  font-size:14px;
-                  line-height:1.7;
-                  color:#6b7280;
-                "
-              >
-                A new customer has successfully created an account
-                on your Real Tech Solutions website.
-              </p>
-
-
-              <!-- ================= CUSTOMER TABLE ================= -->
-              <table
-                width="100%"
-                cellpadding="0"
-                cellspacing="0"
-                border="0"
-                style="
-                  width:100%;
-                  table-layout:fixed;
-                  border:1px solid #e5e7eb;
-                  border-radius:10px;
-                  overflow:hidden;
-                "
-              >
-
-                <!-- Table Header -->
-                <tr>
-                  <td
-                    colspan="2"
-                    style="
-                      background-color:#F8FAFC;
-                      padding:15px 16px;
-                      font-size:14px;
-                      line-height:1.5;
-                      font-weight:700;
-                      color:#374151;
-                      border-bottom:1px solid #e5e7eb;
-                    "
-                  >
-                    Customer Information
-                  </td>
-                </tr>
-
-
-                <!-- ================= NAME ================= -->
-                <tr>
-
-                  <td
-                    width="30%"
-                    style="
-                      width:30%;
-                      padding:14px 16px;
-                      font-size:13px;
-                      line-height:1.5;
-                      color:#6b7280;
-                      border-bottom:1px solid #f0f0f0;
-                      vertical-align:middle;
-                      white-space:nowrap;
-                    "
-                  >
-                    Name
-                  </td>
-
-                  <td
-                    width="70%"
-                    style="
-                      width:70%;
-                      max-width:0;
-                      padding:14px 16px;
-                      font-size:13px;
-                      line-height:1.5;
-                      font-weight:600;
-                      color:#111827;
-                      border-bottom:1px solid #f0f0f0;
-                      vertical-align:middle;
-                      white-space:nowrap;
-                      overflow:hidden;
-                      text-overflow:ellipsis;
-                    "
-                  >
-                    ${user.name || "N/A"}
-                  </td>
-
-                </tr>
-
-
-                <!-- ================= EMAIL ================= -->
-                <tr>
-
-                  <td
-                    width="30%"
-                    style="
-                      width:30%;
-                      padding:14px 16px;
-                      font-size:13px;
-                      line-height:1.5;
-                      color:#6b7280;
-                      border-bottom:1px solid #f0f0f0;
-                      vertical-align:middle;
-                      white-space:nowrap;
-                    "
-                  >
-                    Email
-                  </td>
-
-                  <td
-                    width="70%"
-                    style="
-                      width:70%;
-                      max-width:0;
-                      padding:14px 16px;
-                      font-size:13px;
-                      line-height:1.5;
-                      font-weight:600;
-                      color:#111827;
-                      border-bottom:1px solid #f0f0f0;
-                      vertical-align:middle;
-                      white-space:nowrap;
-                      overflow:hidden;
-                      text-overflow:ellipsis;
-                    "
-                  >
-                    ${user.email || "N/A"}
-                  </td>
-
-                </tr>
-
-
-                <!-- ================= PHONE ================= -->
-                <tr>
-
-                  <td
-                    width="30%"
-                    style="
-                      width:30%;
-                      padding:14px 16px;
-                      font-size:13px;
-                      line-height:1.5;
-                      color:#6b7280;
-                      border-bottom:1px solid #f0f0f0;
-                      vertical-align:middle;
-                      white-space:nowrap;
-                    "
-                  >
-                    Phone
-                  </td>
-
-                  <td
-                    width="70%"
-                    style="
-                      width:70%;
-                      max-width:0;
-                      padding:14px 16px;
-                      font-size:13px;
-                      line-height:1.5;
-                      font-weight:600;
-                      color:#111827;
-                      border-bottom:1px solid #f0f0f0;
-                      vertical-align:middle;
-                      white-space:nowrap;
-                      overflow:hidden;
-                      text-overflow:ellipsis;
-                    "
-                  >
-                    ${user.phone || "N/A"}
-                  </td>
-
-                </tr>
-
-
-                <!-- ================= CUSTOMER ID ================= -->
-                <tr>
-
-                  <td
-                    width="30%"
-                    style="
-                      width:30%;
-                      padding:14px 16px;
-                      font-size:13px;
-                      line-height:1.5;
-                      color:#6b7280;
-                      vertical-align:middle;
-                      white-space:nowrap;
-                    "
-                  >
-                    Customer ID
-                  </td>
-
-                  <td
-                    width="70%"
-                    style="
-                      width:70%;
-                      max-width:0;
-                      padding:14px 16px;
-                      font-size:13px;
-                      line-height:1.5;
-                      font-weight:700;
-                      color:#2563EB;
-                      vertical-align:middle;
-                      white-space:nowrap;
-                      overflow:hidden;
-                      text-overflow:ellipsis;
-                    "
-                  >
-                    ${user.customerId || "N/A"}
-                  </td>
-
-                </tr>
-
-              </table>
-
-
-              <!-- ================= NOTICE ================= -->
-              <div
-                style="
-                  margin-top:24px;
-                  padding:14px 16px;
-                  background-color:#F8FAFC;
-                  border-left:4px solid #2563EB;
-                  border-radius:6px;
-                "
-              >
-
-                <p
-                  style="
-                    margin:0;
-                    padding:0;
-                    font-size:12px;
-                    line-height:1.6;
-                    color:#6b7280;
-                  "
-                >
-                  This is an automated notification from Real Tech Solutions.
-                  No action is required unless you need to review the
-                  customer's account.
-                </p>
-
-              </div>
-
-            </td>
-          </tr>
-
-
-          <!-- ================= FOOTER ================= -->
-          <tr>
-            <td
-              style="
-                padding:20px 25px;
-                background-color:#F8FAFC;
-                text-align:center;
-                border-top:1px solid #E2E8F0;
-              "
-            >
-
-              <p
-                style="
-                  margin:0;
-                  padding:0;
-                  font-size:12px;
-                  line-height:1.6;
-                  color:#6b7280;
-                "
-              >
-                © ${new Date().getFullYear()} Real Tech Solutions.
-                All rights reserved.
-              </p>
-
-              <p
-                style="
-                  margin:5px 0 0;
-                  padding:0;
-                  font-size:11px;
-                  line-height:1.5;
-                  color:#9ca3af;
-                "
-              >
-                Automated Customer Notification
-              </p>
-
-            </td>
-          </tr>
-
-        </table>
-
-      </td>
-    </tr>
-  </table>
-
-</body>
-</html>
-    `,
-  });
-} else {
-  console.warn(
-    "Admin signup notification skipped: no admin email in users collection"
-  );
-}
-          return res.status(201).send({
-            success: true,
-
-            message:
-              "Account created successfully",
-
-            // The frontend uses this token for Authorization headers. Returning
-            // it also makes authentication reliable when browsers reject a
-            // cross-subdomain cookie.
-            token,
-
-            user: {
-              userId:
-                result.insertedId,
-
-              customerId:
-                user.customerId,
-
-              customerNumber:
-                user.customerNumber,
-
-              name:
-                user.name,
-
-              email:
-                user.email,
-
-              phone:
-                user.phone,
-
-              role:
-                user.role,
-
-              createdAt:
-                user.createdAt,
-            },
-          });
-
-        } catch (error) {
-
-          console.error(
-            "Signup Error:",
-            error
-          );
-
-          if (
-            error.code === 11000
-          ) {
-            return res.status(409).send({
-              success: false,
-              message:
-                "Email, phone or customer ID already exists",
-            });
-          }
-
-          return res.status(500).send({
-            success: false,
-            message:
-              "Failed to create account",
-          });
-        }
-      }
-    );
+    app.post("/signup", (req, res) => {
+      return res.status(403).send({
+        success: false,
+        message: "Customer signup is not available.",
+      });
+    });
 
     // =====================================================
     // LOGIN API
@@ -2047,6 +1097,13 @@ if (adminEmail) {
             await usersCollection.findOne({
               email: cleanEmail,
             });
+
+          if (user && String(user.role || "").toLowerCase() !== "admin") {
+            return res.status(401).send({
+              success: false,
+              message: "Invalid email or password.",
+            });
+          }
 
           if (!user) {
             return res.status(404).send({
@@ -2225,10 +1282,10 @@ if (adminEmail) {
         // Send OTP email
         void sendEmail({
           to: cleanEmail,
-          subject: "Password Reset OTP – Real Tech Solutions",
+          subject: "Password Reset OTP – Front Line BD",
           text:
             `Hello ${user.name || "Customer"},\n\n` +
-            `Your OTP for resetting your Real Tech Solutions account password is:\n\n` +
+            `Your OTP for resetting your Front Line BD account password is:\n\n` +
             `   ${otp}\n\n` +
             `This OTP is valid for 10 minutes.\n\n` +
             `If you did not request a password reset, please ignore this email.`,
@@ -2374,10 +1431,10 @@ if (adminEmail) {
         // Send confirmation email
         void sendEmail({
           to: cleanEmail,
-          subject: "Password Reset Successful – Real Tech Solutions",
+          subject: "Password Reset Successful – Front Line BD",
           text:
             `Hello ${user.name || "Customer"},\n\n` +
-            `Your Real Tech Solutions account password has been successfully reset.\n\n` +
+            `Your Front Line BD account password has been successfully reset.\n\n` +
             `You can now log in with your new password.`,
         });
 
@@ -2589,10 +1646,10 @@ if (adminEmail) {
         if (user.email) {
           void sendEmail({
             to: user.email,
-            subject: "Password Changed – Real Tech Solutions",
+            subject: "Password Changed – Front Line BD",
             text:
               `Hello ${user.name || "Customer"},\n\n` +
-              `Your Real Tech Solutions account password has been successfully updated.\n\n` +
+              `Your Front Line BD account password has been successfully updated.\n\n` +
               `If you did not make this change, please contact support immediately.`,
           });
         }
@@ -3120,6 +2177,155 @@ app.delete(
   }
 );
 
+app.get("/admin/gallery", verifyToken, verifyAdmin, async (req, res) => {
+  try {
+    const gallery = await galleryCollection
+      .find({})
+      .sort({ order: 1, createdAt: 1 })
+      .toArray();
+
+    return res.status(200).send({ success: true, gallery });
+  } catch (error) {
+    console.error("Get Admin Gallery Error:", error);
+    return res.status(500).send({
+      success: false,
+      message: "Failed to get gallery images",
+    });
+  }
+});
+
+app.post(
+  "/admin/gallery",
+  verifyToken,
+  verifyAdmin,
+  upload.single("image"),
+  async (req, res) => {
+    try {
+      if (!req.file) {
+        return res.status(400).send({
+          success: false,
+          message: "Gallery image is required",
+        });
+      }
+
+      const title = String(req.body?.title || path.parse(req.file.originalname).name)
+        .trim()
+        .slice(0, 120);
+      const compressedPath = await compressBannerImage(req.file.path, 1600);
+      const image = await uploadToCloudinary(compressedPath, "kolystore/gallery");
+      const lastGalleryImage = await galleryCollection
+        .find({}, { projection: { order: 1 } })
+        .sort({ order: -1 })
+        .limit(1)
+        .next();
+      const order = Number.isInteger(lastGalleryImage?.order)
+        ? lastGalleryImage.order + 1
+        : 0;
+      const galleryImage = {
+        title: title || "Front Line BD",
+        image,
+        order,
+        createdAt: new Date(),
+      };
+      const result = await galleryCollection.insertOne(galleryImage);
+
+      return res.status(201).send({
+        success: true,
+        message: "Gallery image uploaded",
+        galleryImage: { ...galleryImage, _id: result.insertedId },
+      });
+    } catch (error) {
+      console.error("Upload Gallery Image Error:", error);
+      return res.status(500).send({
+        success: false,
+        message: "Failed to upload gallery image",
+      });
+    }
+  }
+);
+
+app.put(
+  "/admin/gallery/reorder",
+  verifyToken,
+  verifyAdmin,
+  async (req, res) => {
+    try {
+      const ids = req.body?.ids;
+      if (
+        !Array.isArray(ids) ||
+        ids.some((id) => !ObjectId.isValid(id)) ||
+        new Set(ids.map(String)).size !== ids.length
+      ) {
+        return res.status(400).send({
+          success: false,
+          message: "A valid ordered list of gallery image IDs is required",
+        });
+      }
+
+      const currentCount = await galleryCollection.countDocuments({});
+      if (ids.length !== currentCount) {
+        return res.status(409).send({
+          success: false,
+          message: "Gallery changed. Reload it and try ordering again.",
+        });
+      }
+
+      const existingCount = await galleryCollection.countDocuments({
+        _id: { $in: ids.map((id) => new ObjectId(id)) },
+      });
+      if (existingCount !== currentCount) {
+        return res.status(400).send({
+          success: false,
+          message: "One or more gallery images could not be found",
+        });
+      }
+
+      if (ids.length) {
+        await galleryCollection.bulkWrite(
+          ids.map((id, order) => ({
+            updateOne: {
+              filter: { _id: new ObjectId(id) },
+              update: { $set: { order } },
+            },
+          }))
+        );
+      }
+
+      return res.status(200).send({ success: true, message: "Gallery order saved" });
+    } catch (error) {
+      console.error("Reorder Gallery Error:", error);
+      return res.status(500).send({
+        success: false,
+        message: "Failed to save gallery order",
+      });
+    }
+  }
+);
+
+app.delete(
+  "/admin/gallery/:id",
+  verifyToken,
+  verifyAdmin,
+  async (req, res) => {
+    try {
+      const { id } = req.params;
+      if (!ObjectId.isValid(id)) {
+        return res.status(400).send({ success: false, message: "Invalid gallery image ID" });
+      }
+
+      const result = await galleryCollection.deleteOne({ _id: new ObjectId(id) });
+      if (result.deletedCount === 0) {
+        return res.status(404).send({ success: false, message: "Gallery image not found" });
+      }
+
+      return res.status(200).send({ success: true, message: "Gallery image deleted" });
+    } catch (error) {
+      console.error("Delete Gallery Image Error:", error);
+      return res.status(500).send({ success: false, message: "Failed to delete gallery image" });
+    }
+  }
+);
+
     // =====================================================
     // STORE DELIVERY CHARGE
     // =====================================================
@@ -3241,7 +2447,7 @@ app.post(
   "/products",
   verifyToken,
   verifyAdmin,
-  upload.array("images", 3),
+  productUpload.array("images", 3),
   async (req, res) => {
     try {
       if (!req.user) {
@@ -3716,6 +2922,23 @@ app.get("/banners", async (req, res) => {
   }
 });
 
+app.get("/gallery", async (req, res) => {
+  try {
+    const gallery = await galleryCollection
+      .find({}, { projection: { title: 1, image: 1, createdAt: 1 } })
+      .sort({ order: 1, createdAt: 1 })
+      .toArray();
+
+    return res.status(200).send({ success: true, gallery });
+  } catch (error) {
+    console.error("Get Gallery Error:", error);
+    return res.status(500).send({
+      success: false,
+      message: "Failed to get gallery images",
+    });
+  }
+});
+
 app.get("/products", async (req, res) => {
   try {
     const isSummaryRequest = req.query.summary === "1";
@@ -4051,6 +3274,75 @@ app.get("/products", async (req, res) => {
       }
     });
 
+    app.post("/products/:id/reviews/guest", async (req, res) => {
+      try {
+        const product = await findProductByParam(req.params.id);
+
+        if (!product) {
+          return res.status(404).send({
+            success: false,
+            message: "Product not found",
+          });
+        }
+
+        const rating = Number(req.body?.rating);
+        const comment =
+          typeof req.body?.comment === "string" ? req.body.comment.trim() : "";
+        const reviewerName =
+          typeof req.body?.reviewerName === "string"
+            ? req.body.reviewerName.trim()
+            : "";
+
+        if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+          return res.status(400).send({
+            success: false,
+            message: "Please select a rating between 1 and 5 stars",
+          });
+        }
+
+        if (!reviewerName || reviewerName.length > 80) {
+          return res.status(400).send({
+            success: false,
+            message: "Please enter your name (up to 80 characters).",
+          });
+        }
+
+        if (!comment || comment.length > 1000) {
+          return res.status(400).send({
+            success: false,
+            message: "Please enter a review of 1000 characters or less.",
+          });
+        }
+
+        const review = {
+          productId: product._id.toString(),
+          productName: product.productName || product.name || "",
+          userId: `guest-${new ObjectId().toString()}`,
+          userName: reviewerName,
+          userImage: "",
+          isGuest: true,
+          rating,
+          comment,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+
+        const result = await reviewsCollection.insertOne(review);
+
+        return res.status(201).send({
+          success: true,
+          message: "Thank you! Your review has been submitted.",
+          review: { ...review, _id: result.insertedId },
+        });
+      } catch (error) {
+        console.error("Submit Guest Product Review Error:", error);
+        return res.status(500).send({
+          success: false,
+          message: "Could not submit your review. Please try again.",
+        });
+      }
+    });
+
     app.delete(
       "/products/:id/reviews/:reviewId",
       verifyToken,
@@ -4187,7 +3479,7 @@ app.patch(
   verifyToken,
   verifyAdmin,
 
-  upload.fields([
+  productUpload.fields([
     { name: "image1", maxCount: 1 },
     { name: "image2", maxCount: 1 },
     { name: "image3", maxCount: 1 },
@@ -6025,7 +5317,7 @@ app.post("/orders", verifyToken, upload.single("paymentProof"), async (req, res)
    if (customerEmail) {
   void sendEmail({
     to: customerEmail,
-    subject: `Order Confirmation ${orderId} – Real Tech Solutions`,
+    subject: `Order Confirmation ${orderId} – Front Line BD`,
 
     text:
       `Hello ${user.name || "Customer"},\n\n` +
@@ -6037,7 +5329,7 @@ app.post("/orders", verifyToken, upload.single("paymentProof"), async (req, res)
       `Delivery Address:\n${finalAddress}\n\n` +
       `Items:\n${itemsSummary}\n\n` +
       "We will notify you when your payment is confirmed.\n\n" +
-      "Thank you for shopping with Real Tech Solutions.",
+      "Thank you for choosing Front Line BD.",
 
     html: `
 <!DOCTYPE html>
@@ -6399,7 +5691,7 @@ app.post("/orders", verifyToken, upload.single("paymentProof"), async (req, res)
         <img
           class="logo"
           src="${EMAIL_LOGO_URL}"
-          alt="Real Tech Solutions"
+          alt="Front Line BD"
           width="180"
         />
 
@@ -6504,11 +5796,11 @@ app.post("/orders", verifyToken, upload.single("paymentProof"), async (req, res)
         <div class="button-wrapper">
 
           <a
-            href="https://www.rtsbd.com"
+            href="https://frontlinebd.net"
             class="button"
             target="_blank"
           >
-            Visit Real Tech Solutions
+            Visit Front Line BD
           </a>
 
         </div>
@@ -6523,7 +5815,7 @@ app.post("/orders", verifyToken, upload.single("paymentProof"), async (req, res)
             text-align: center;
           "
         >
-          Thank you for shopping with Real Tech Solutions.
+          Thank you for choosing Front Line BD.
         </p>
 
       </div>
@@ -6533,7 +5825,7 @@ app.post("/orders", verifyToken, upload.single("paymentProof"), async (req, res)
       <div class="footer">
 
         <p class="footer-logo">
-          Real Tech Solutions
+          Front Line BD
         </p>
 
         <p class="footer-text">
@@ -6541,7 +5833,7 @@ app.post("/orders", verifyToken, upload.single("paymentProof"), async (req, res)
         </p>
 
         <p class="copyright">
-          © ${new Date().getFullYear()} Real Tech Solutions.
+          © ${new Date().getFullYear()} Front Line BD.
           All rights reserved.
         </p>
 
@@ -6558,7 +5850,7 @@ app.post("/orders", verifyToken, upload.single("paymentProof"), async (req, res)
 }
 
 await sendTelegramNotification(
-  "New order received - Real Tech Solutions\n\n" +
+  "New order received - Front Line BD\n\n" +
     `Order ID: ${orderId}\n` +
     `Customer: ${user.name || "N/A"}\n` +
     `Email: ${user.email || "N/A"}\n` +
@@ -6899,7 +6191,7 @@ app.patch(
              if (customerEmail) {
   void sendEmail({
     to: customerEmail,
-    subject: `Order ${order.orderId || id} Update – Real Tech Solutions`,
+    subject: `Order ${order.orderId || id} Update – Front Line BD`,
 
     text:
       `Hello ${customerName || "Customer"},\n\n` +
@@ -6907,7 +6199,7 @@ app.patch(
       `Order ID: ${order.orderId || id}\n` +
       `Previous Status: ${formatStatusLabel(previousStatus)}\n` +
       `Current Status: ${formatStatusLabel(nextStatus)}\n\n` +
-      "Thank you for shopping with Real Tech Solutions.",
+      "Thank you for choosing Front Line BD.",
 
     html: `
 <!DOCTYPE html>
@@ -7268,7 +6560,7 @@ app.patch(
         <img
           class="logo"
           src="${EMAIL_LOGO_URL}"
-          alt="Real Tech Solutions"
+          alt="Front Line BD"
           width="180"
         />
 
@@ -7360,11 +6652,11 @@ app.patch(
         <div class="button-wrapper">
 
           <a
-            href="https://www.rtsbd.com"
+            href="https://frontlinebd.net"
             class="button"
             target="_blank"
           >
-            Visit Real Tech Solutions
+            Visit Front Line BD
           </a>
 
         </div>
@@ -7379,7 +6671,7 @@ app.patch(
             text-align: center;
           "
         >
-          Thank you for shopping with Real Tech Solutions.
+          Thank you for choosing Front Line BD.
         </p>
 
       </div>
@@ -7389,7 +6681,7 @@ app.patch(
       <div class="footer">
 
         <p class="footer-logo">
-          Real Tech Solutions
+          Front Line BD
         </p>
 
         <p class="footer-text">
@@ -7397,7 +6689,7 @@ app.patch(
         </p>
 
         <p class="copyright">
-          © ${new Date().getFullYear()} Real Tech Solutions.
+          © ${new Date().getFullYear()} Front Line BD.
           All rights reserved.
         </p>
 
