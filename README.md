@@ -27,12 +27,11 @@ This folder is ready to import as a standalone project in a new Vercel account.
    | `CLOUDINARY_CLOUD_NAME` | Yes | Persistent image storage for product, banner, gallery, and profile uploads. |
    | `CLOUDINARY_API_KEY` | Yes | From the Cloudinary console. |
    | `CLOUDINARY_API_SECRET` | Yes | Keep private; never commit it. |
-   | `DB_NAME` | Recommended | Use the database that contains the store data (currently `TechTrade` by default). |
+   | `DB_NAME` | Recommended | Use the database that contains the store data (`frontlinebd`). |
    | `CLIENT_URL` / `FRONTEND_URL` | Recommended | Storefront origin, such as `https://frontlinebd.net`. |
    | `CORS_ORIGINS` | Optional | Comma-separated additional frontend origins, including any Vercel preview domain. |
    | `NODEMAILER_USER` / `NODEMAILER_PASS` | Optional | Enables email notifications. |
    | `MAIL_FROM`, `ADMIN_EMAIL`, `SMTP_*`, `DEEPL_API_KEY` | Optional | See `.env.example`. |
-   | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | Optional | Sends order alerts to a Telegram chat. |
 
    *Set either `MONGODB_URI`, or both `DB_USER` and `DB_PASS`.
 

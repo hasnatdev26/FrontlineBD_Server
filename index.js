@@ -158,6 +158,9 @@ if (!mailTransporter) {
 }
 
 const resolveAdminEmail = async () => {
+  const fromEnv = (process.env.ADMIN_EMAIL || "").trim();
+  if (fromEnv) return fromEnv;
+
   if (usersCollection) {
     const admin = await usersCollection.findOne(
       { role: { $regex: /^admin$/i } },
@@ -168,8 +171,7 @@ const resolveAdminEmail = async () => {
     if (fromDb) return fromDb;
   }
 
-  const fromEnv = (process.env.ADMIN_EMAIL || "").trim();
-  return fromEnv || null;
+  return null;
 };
 
 // Public URL of the storefront logo; emails cannot reference bundled assets.
@@ -204,39 +206,6 @@ const sendEmail = async ({ to, subject, text, html }) => {
   } catch (error) {
     // Email delivery must not undo a completed signup or order.
     console.error("Email delivery error:", error.message);
-  }
-};
-
-const sendTelegramNotification = async (message) => {
-  const botToken = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
-  const chatId = (process.env.TELEGRAM_CHAT_ID || "").trim();
-
-  if (!botToken || !chatId) {
-    console.warn(
-      "Telegram notification skipped: TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are required."
-    );
-    return;
-  }
-
-  try {
-    const response = await fetch(
-      `https://api.telegram.org/bot${botToken}/sendMessage`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ chat_id: chatId, text: message }),
-      }
-    );
-
-    if (!response.ok) {
-      const result = await response.json().catch(() => ({}));
-      console.error(
-        "Telegram notification failed:",
-        result.description || `HTTP ${response.status}`
-      );
-    }
-  } catch (error) {
-    console.error("Telegram notification error:", error.message);
   }
 };
 
@@ -677,7 +646,7 @@ async function run() {
     await client.connect();
 
     console.log(
-      `MongoDB connected successfully! Database: ${process.env.DB_NAME || "TechTrade"}`
+      `MongoDB connected successfully! Database: ${process.env.DB_NAME || "frontlinebd"}`
     );
 
     // =================================================
@@ -685,7 +654,7 @@ async function run() {
     // =================================================
 
     const db =
-      client.db(process.env.DB_NAME || "TechTrade");
+      client.db(process.env.DB_NAME || "frontlinebd");
 
     // =================================================
     // COLLECTIONS
@@ -3185,12 +3154,23 @@ app.get("/products", async (req, res) => {
           });
         }
 
+        const reviewerName =
+          typeof req.body?.reviewerName === "string"
+            ? req.body.reviewerName.trim()
+            : "";
         const rating = Number(req.body?.rating);
 
         const comment =
           typeof req.body?.comment === "string"
             ? req.body.comment.trim()
             : "";
+
+        if (!reviewerName || reviewerName.length > 80) {
+          return res.status(400).send({
+            success: false,
+            message: "Please enter your name (up to 80 characters).",
+          });
+        }
 
         if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
           return res.status(400).send({
@@ -3217,7 +3197,7 @@ app.get("/products", async (req, res) => {
 
         const user = await usersCollection.findOne(
           { _id: new ObjectId(userId) },
-          { projection: { name: 1, email: 1, profileImage: 1 } }
+          { projection: { profileImage: 1 } }
         );
 
         if (!user) {
@@ -3244,7 +3224,7 @@ app.get("/products", async (req, res) => {
               productId,
               productName: product.productName || product.name || "",
               userId,
-              userName: user.name || "Customer",
+              userName: reviewerName,
               userImage: user.profileImage || "",
               rating,
               comment,
@@ -5848,20 +5828,6 @@ app.post("/orders", verifyToken, upload.single("paymentProof"), async (req, res)
     `.trim(),
   });
 }
-
-await sendTelegramNotification(
-  "New order received - Front Line BD\n\n" +
-    `Order ID: ${orderId}\n` +
-    `Customer: ${user.name || "N/A"}\n` +
-    `Email: ${user.email || "N/A"}\n` +
-    `Phone: ${user.phone || "N/A"}\n` +
-    `Address: ${finalAddress || "N/A"}\n` +
-    `Payment: ${paymentMethod || "N/A"}\n` +
-    `Transaction ID: ${payment.transactionId?.trim() || "N/A"}\n` +
-    `Total: ${total}\n\n` +
-    `Items:\n${itemsSummary}`
-);
-
 
     // =========================================================
     // RESPONSE
